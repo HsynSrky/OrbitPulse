@@ -1,0 +1,9 @@
+bin/
+obj/
+.git
+.gitignore
+.vs
+*.user
+*.suo
+**/.toolstarget
+**/node_modules

@@ -1,0 +1,127 @@
+# ╔══════════════════════════════════════════════════════════════════════╗
+# ║              OrbitPulse — Docker Compose Orchestration               ║
+# ║          docker-compose up -d --build  ile tek tıkla başlat          ║
+# ╚══════════════════════════════════════════════════════════════════════╝
+
+services:
+  # ─── PostgreSQL Veritabanı ────────────────────────────────────────
+  postgres-db:
+    image: postgres:16-alpine
+    container_name: orbitpulse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-orbitpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_this_password_in_prod}
+      POSTGRES_DB: ${POSTGRES_DB:-nasa_integration}
+    # ports:
+    #   - "5433:5432" # Uncomment ONLY for local development to access DB directly
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - orbitpulse-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orbitpulse} -d ${POSTGRES_DB:-nasa_integration}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─── Redis Önbellek ──────────────────────────────────────────────
+  redis-cache:
+    image: redis:7-alpine
+    container_name: orbitpulse-redis
+    restart: unless-stopped
+    # ports:
+    #   - "6379:6379" # Uncomment ONLY for local development
+    volumes:
+      - redis_data:/data
+    networks:
+      - orbitpulse-network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── .NET Backend — NASA Integration Service ─────────────────────
+  nasa-integration-service:
+    build:
+      context: ./src/NasaIntegrationService
+      dockerfile: Dockerfile
+    container_name: orbitpulse-backend
+    restart: unless-stopped
+    ports:
+      - "5050:5000"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5000
+      ConnectionStrings__NasaDb: "Host=postgres-db;Port=5432;Database=${POSTGRES_DB:-nasa_integration};Username=${POSTGRES_USER:-orbitpulse};Password=${POSTGRES_PASSWORD:-change_this_password_in_prod}"
+      NasaApi__ApiKey: ${NASA_API_KEY:-DEMO_KEY}
+      NasaApi__BaseUrl: https://api.nasa.gov
+      GeminiApi__ApiKey: ${GEMINI_API_KEY:-YOUR_GEMINI_API_KEY_HERE}
+      GeminiApi__BaseUrl: https://generativelanguage.googleapis.com
+      GeminiApi__Model: gemini-1.5-flash
+      Redis__ConnectionString: redis-cache:6379
+      AllowedOrigins: "http://localhost,http://frontend-app,http://frontend-app:80"
+      Serilog__MinimumLevel__Default: Information
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    networks:
+      - orbitpulse-network
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -sf http://localhost:5000/health || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ─── React Frontend — Nginx ile Sunuluyor ────────────────────────
+  frontend-app:
+    build:
+      context: ./src/frontend
+      dockerfile: Dockerfile
+    container_name: orbitpulse-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      nasa-integration-service:
+        condition: service_started
+    networks:
+      - orbitpulse-network
+
+  # ─── Analysis Service (Placeholder — profiles ile devre dışı) ────
+  # Bu servisi aktifleştirmek için:
+  #   docker-compose --profile full up -d --build
+  analysis-service:
+    build:
+      context: ./src/AnalysisService
+      dockerfile: Dockerfile
+    container_name: orbitpulse-analysis
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__NasaDb: "Host=postgres-db;Port=5432;Database=${POSTGRES_DB:-nasa_integration};Username=${POSTGRES_USER:-orbitpulse};Password=${POSTGRES_PASSWORD:-change_this_password_in_prod}"
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+    networks:
+      - orbitpulse-network
+    profiles:
+      - full
+
+# ─── Volumes ───────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+# ─── Network ──────────────────────────────────────────────────────
+networks:
+  orbitpulse-network:
+    driver: bridge
+    name: orbitpulse-network
